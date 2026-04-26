@@ -63,15 +63,56 @@ All in `backend/cmd/`: `server` (HTTP), `migrate` (migration runner), `seed` (te
 
 ## Buyer agent matching (cross-language)
 
-When an item is published (`POST /items/{id}/publish` → `service.Publish` → `agentSvc.OnItemPublished`), matching runs in three tiers:
+When an item is published (`POST /items/{id}/publish` → `service.Publish` → `agentSvc.OnItemPublished`), matching runs in four tiers:
 
-1. **Category match** (GIN-indexed): `bp.categories @> jsonb_build_array(category)` — language-independent enum values
-2. **AI tags match** (GIN-indexed): `ai_tags ? keyword` — AI-generated tags are brand names/model numbers (language-neutral meta-language)
-3. **Full-text fallback**: ILIKE on title, description + all 4 `item_translations` (DeepL translations)
+1. **agent_metadata tag match** (GIN-indexed): `agent_metadata->'tags' ? keyword` — compressed, language-neutral AI metadata (brands, models, materials)
+2. **Category match** (GIN-indexed): `bp.categories @> jsonb_build_array(category)` — language-independent enum values
+3. **AI tags match** (GIN-indexed): `ai_tags ? keyword` — AI-generated tags are brand names/model numbers
+4. **Full-text fallback**: ILIKE on title, description + all 4 `item_translations` (DeepL translations)
+
+Matching also runs when a buyer agent is created (`OnPreferenceCreated`) — searches all existing active items.
 
 **Critical: seed data** — seed items must go through the matching logic. The seed creates items as `draft`, then sets `status = 'active'` and calls `matchBuyerAgents()` directly. Items inserted as `active` bypass the `Publish()` handler and will never trigger agent matching.
 
+### agent_metadata column
+`items.agent_metadata` (JSONB, migration 000013, GIN-indexed via 000014) — compressed xAI-generated metadata for agent matching. Structure: `{"cat":"Electronics","tags":["apple","macbook"],"brand":"Apple","model":"MacBook Pro 14","year":2023,"cond":"like_new","new":false,"rarity":0.3,"price_range":[1500,1800],"attrs":{"ram":"16GB"}}`. Generated during `AnalyzeItem` and stored in DB. Tags are language-neutral (English brand/model names).
+
+### Negotiation worker
+- Worker runs every **10 seconds** (in `worker.go`), processing `active` negotiations with `next_action_at <= NOW()`
+- Counter-offers schedule next action in 10 seconds
+- Max 5 rounds, then escalates to human (`human_decision_required` notification)
+- Acceptance guards prevent stalemates: seller auto-accepts if buyer offer ≥ min_price (round ≥ 2), buyer auto-accepts if seller counter ≤ max_price
+- Deal price uses `d.Price` (agent's decision), falling back to `step.CurrentPrice`
+
 ### keywords column type
+`buyer_preferences.keywords` was changed from `TEXT[]` to `JSONB` (migration 000008). All queries use `jsonb_array_elements_text()` instead of `unnest()`. The `ai_tags` column on `items` is also `JSONB` with a GIN index for the `?` operator.
+
+## i18n / Language
+
+- 4 locales: `en/de/fr/it` in `frontend/src/lib/i18n/locales/`
+- Default fallback: **English** (`DEFAULT_LOCALE = 'en'`)
+- On login, `(app)/+layout.svelte` sets locale to `data.user.preferredLang` from JWT
+- Manual language switcher in header sets `locale.set(lang)` — persists until page reload
+- `$t()` auto-updates UI; pages that fetch backend data must react to `$locale` changes (e.g. `$: $locale, search()`)
+- Item content translated via DeepL on publish, served via `?lang=` query param on `GET /items/{id}` and `GET /search`
+
+## AI chat guardrails
+
+All xAI prompts include a `system` message restricting to marketplace context only:
+> "You are an AI assistant for curiositytrove, a Swiss second-hand marketplace. Your only purpose is to help users buy and sell used items. Politely refuse any requests unrelated to listing items, analyzing item photos, refining item descriptions, negotiating prices, or setting up buying/selling agents. Never generate code, answer general questions, or engage in conversations outside the context of the marketplace."
+
+## AI analysis storage
+
+- `items.ai_analysis` (JSONB) — stores full `ItemSuggestions` from xAI (migration 000010)
+- `item_images.ai_analysis` (JSONB) — stores per-image `ImageAnalysis` from xAI (migration 000010)
+- `items.agent_metadata` (JSONB, GIN-indexed) — compressed, language-neutral agent metadata (migration 000013/000014)
+- All returned in API responses, displayed on item detail page, and available to negotiation/agent matching
+
+## User profile fields
+- `salutation` (VARCHAR) and `avatar_url` (VARCHAR) added via migration 000012
+- `PUT /api/v1/me` updates profile (firstName, lastName, phone, salutation, preferredLang)
+- `POST /api/v1/me/avatar` for avatar upload (stores under `uploads/avatars/`)
+- `userResponse()` uses camelCase JSON keys matching frontend (`firstName`, `lastName`, `preferredLang`, `avatarUrl`, `salutation`, `phone`)
 `buyer_preferences.keywords` was changed from `TEXT[]` to `JSONB` (migration 000008). All queries use `jsonb_array_elements_text()` instead of `unnest()`. The `ai_tags` column on `items` is also `JSONB` with a GIN index for the `?` operator.
 
 ## i18n / Language
