@@ -1,0 +1,1 @@
+ALTER TABLE buyer_preferences ADD COLUMN IF NOT EXISTS strategy VARCHAR(20) NOT NULL DEFAULT 'fair';

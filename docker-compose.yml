@@ -1,0 +1,52 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: troedelmarkt
+      POSTGRES_USER: troedelmarkt
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U troedelmarkt"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file: .env
+    environment:
+      # Override .env values that point at host ports — inside the
+      # compose network we resolve services by name, not localhost.
+      DATABASE_URL: postgres://troedelmarkt:${POSTGRES_PASSWORD}@postgres:5432/troedelmarkt?sslmode=disable
+    ports:
+      - "8081:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - uploads:/app/uploads
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    environment:
+      # Server-side hooks proxy /api/* to this URL inside the compose network.
+      # The browser only ever talks to localhost:3000.
+      API_URL: http://backend:8080
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  uploads:

@@ -1,0 +1,1 @@
+ALTER TABLE buyer_preferences ALTER COLUMN name DROP NOT NULL;
